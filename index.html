@@ -796,7 +796,7 @@ button{font-family:var(--font-body)}
 // v235 (2026-10-30): Le blocage se signale maintenant dans « Confirmer une job » (section
 //   « ⚠️ Signaler un blocage », envoyé avec la confirmation). Boutons retirés des cartes.
 //   Seul le bureau règle un blocage (dans le CRM).
-const APP_VERSION='v291';
+const APP_VERSION='v292';
 const APP_VERSION_DISPLAY=(()=>{const raw=APP_VERSION.replace(/^v/,'');return 'v'+raw[0]+'.'+raw.slice(1);})();
 
 const { useState, useEffect, useRef, useMemo } = React;
@@ -2581,8 +2581,10 @@ function Note10({value,onChange,fond}){
 }
 // v291 : « Modifier un AP / OT » — l'employé retrouve ses dépôts récents (AP, OT, E-AP, E-OT) et envoie une correction :
 // il écrit l'erreur / la note oubliée et peut ajouter du stock. Part au bureau par courriel (copie à l'employé) + une ligne « [CORRECTION] » dans l'onglet Dépôts.
-function ModifierAP({emp,sid,notify,onClose}){
+function ModifierAP({emp,sid,jobs,allJobs,notify,onClose}){
   const [rows,setRows]=useState(null);
+  const [job,setJob]=useState(null);
+  const [q,setQ]=useState('');
   const [errLoad,setErrLoad]=useState('');
   const [sel,setSel]=useState(null);
   const [texte,setTexte]=useState('');
@@ -2595,11 +2597,12 @@ function ModifierAP({emp,sid,notify,onClose}){
   useEffect(()=>{let ok=true;(async()=>{
     try{
       const r=await gapi.client.sheets.spreadsheets.values.get({spreadsheetId:sid,range:'Dépôts!A2:M'});
-      const v=(r.result.values||[]).filter(x=>x[1]===emp.nom&&(x[2]==='AP'||x[2]==='OT')&&!/^\[CORRECTION/.test(x[9]||''));
+      const v=(r.result.values||[]).filter(x=>(x[2]==='AP'||x[2]==='OT')&&!/^\[CORRECTION/.test(x[9]||''));
       v.sort((a,b)=>String(b[0]).localeCompare(String(a[0])));
-      if(ok)setRows(v.slice(0,30));
+      if(ok)setRows(v);
     }catch(e){console.error(e);if(ok){setRows([]);setErrLoad('Impossible de lire tes dépôts (réseau?) — réessaie dans un instant.');}}
   })();return()=>{ok=false;};},[sid,emp&&emp.nom]);
+  const memeJob=(x,j)=>!!j&&((x[4]&&x[4]===j.id)||((x[5]||'').trim().toLowerCase()===(j.title||'').trim().toLowerCase()&&!!j.title));
   const genre=x=>/^\[AP numérique\]/.test(x[9]||'')?'E-AP':/^\[OT numérique\]/.test(x[9]||'')?'E-OT':x[2];
   const champ={width:'100%',padding:'0.55rem',borderRadius:8,border:'1px solid var(--border)',background:'var(--bg3)',color:'var(--text)',fontSize:14,boxSizing:'border-box',fontFamily:'inherit'};
   const lbl={fontSize:11,fontWeight:700,color:'var(--muted)',margin:'0.8rem 0 0.25rem',textTransform:'uppercase',letterSpacing:'0.04em'};
@@ -2610,7 +2613,7 @@ function ModifierAP({emp,sid,notify,onClose}){
     setEnvoi(true);
     try{
       const g=genre(sel);
-      const note='[CORRECTION de '+g+' '+(sel[3]||'')+'] '+(texte.trim()||'(stock ajouté)')+(stock?'\nSTOCK À AJOUTER :\n'+stock:'');
+      const note='[CORRECTION de '+g+' '+(sel[3]||'')+(sel[1]&&sel[1]!==emp.nom?' déposé par '+sel[1]:'')+'] '+(texte.trim()||'(stock ajouté)')+(stock?'\nSTOCK À AJOUTER :\n'+stock:'');
       const job={id:sel[4]||'',title:sel[5]||'',location:sel[7]||'',start:sel[6]?sel[6]+'T12:00:00':undefined};
       const origine=(sel[10]||'').split(' | ').filter(Boolean);
       let ecrit=true;
@@ -2638,27 +2641,57 @@ function ModifierAP({emp,sid,notify,onClose}){
       <div style={{width:38,height:38,border:'4px solid rgba(255,255,255,.2)',borderTopColor:'#ff7a1a',borderRadius:'50%',animation:'ppspin .8s linear infinite'}}></div>
       <div style={{fontWeight:800,fontSize:16}}>Envoi de la correction…</div>
     </div>);
-  if(!sel)return(
+  if(!sel&&!job){
+    const vus=new Set();const tous=[...(jobs||[]),...(allJobs||[])].filter(j=>{const k=j.id||j.title;if(vus.has(k))return false;vus.add(k);return true;});
+    const nb=j=>(rows||[]).filter(x=>memeJob(x,j)).length;
+    const ql=q.trim().toLowerCase();
+    const liste=tous.filter(j=>!ql||(j.title||'').toLowerCase().includes(ql)||(j.location||'').toLowerCase().includes(ql))
+      .map(j=>({j,n:nb(j)})).sort((x,y)=>(y.n>0)-(x.n>0)||String(y.j.start||'').localeCompare(String(x.j.start||''))).slice(0,40);
+    return(
     <div style={{width:'100%',maxWidth:440,margin:'0 auto'}}>
       <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:'0.6rem'}}>
         <button className="btn-s" onClick={onClose}>← Retour</button>
         <div style={{fontFamily:'var(--font-head)',fontWeight:800,fontSize:'1.05rem'}}>✏️ Modifier un AP / OT</div>
       </div>
-      <div style={{fontSize:12,color:'var(--muted)',marginBottom:'0.7rem',lineHeight:1.45}}>Choisis le document à corriger. Tu écris l'erreur (ou la note oubliée) et tu peux ajouter du stock — ça part au bureau.</div>
-      {rows===null&&<div style={{textAlign:'center',padding:'2rem',color:'var(--muted)'}}>⏳ Chargement de tes dépôts…</div>}
-      {errLoad&&<div style={{padding:'0.7rem',borderRadius:10,background:'rgba(255,77,77,0.15)',border:'1px solid #ff4d4d',fontSize:13}}>{errLoad}</div>}
-      {rows&&!rows.length&&!errLoad&&<div style={{textAlign:'center',padding:'2rem',color:'var(--muted)'}}>Aucun AP / OT trouvé à ton nom.</div>}
-      {rows&&rows.map((x,i)=>{const g=genre(x);return(
+      <div style={{fontSize:12,color:'var(--muted)',marginBottom:'0.6rem',lineHeight:1.45}}>1. Choisis l'événement (la job) où l'AP / OT a été déposé — peu importe qui l'a fait. Les jobs avec des AP / OT sont en haut.</div>
+      <input value={q} onChange={e=>setQ(e.target.value)} placeholder="Rechercher (titre ou adresse)..." style={{width:'100%',fontSize:13,marginBottom:'0.5rem'}}/>
+      {rows===null&&<div style={{textAlign:'center',padding:'1.2rem',color:'var(--muted)'}}>⏳ Chargement des dépôts…</div>}
+      {errLoad&&<div style={{padding:'0.7rem',borderRadius:10,background:'rgba(255,77,77,0.15)',border:'1px solid #ff4d4d',fontSize:13,marginBottom:'0.5rem'}}>{errLoad}</div>}
+      {!liste.length&&<div style={{textAlign:'center',padding:'1.5rem',color:'var(--muted)'}}>Aucune job trouvée.</div>}
+      {liste.map(({j,n},i)=>(
+        <div key={(j.id||j.title)+i} onClick={()=>setJob(j)} style={{padding:'0.65rem 0.8rem',marginBottom:'0.4rem',borderRadius:12,background:'var(--bg2)',border:'1px solid '+(n>0?'var(--accent)':'var(--border)'),cursor:'pointer',touchAction:'manipulation'}}>
+          <div style={{display:'flex',alignItems:'center',gap:8}}>
+            <div style={{fontWeight:700,fontSize:14,flex:1,minWidth:0}}>{j.title||'(sans titre)'}</div>
+            {n>0&&<span style={{background:'var(--accent)',color:'#fff',fontWeight:800,fontSize:11,padding:'0.12rem 0.5rem',borderRadius:8,flexShrink:0}}>{n} AP/OT</span>}
+          </div>
+          <div style={{fontSize:11,color:'var(--muted)'}}>{j.start?localDateStr(new Date(j.start)):''}{j.location?' · '+j.location:''}</div>
+        </div>))}
+    </div>);
+  }
+  if(!sel){
+    const dep=(rows||[]).filter(x=>memeJob(x,job)).sort((a,b)=>String(b[0]).localeCompare(String(a[0])));
+    return(
+    <div style={{width:'100%',maxWidth:440,margin:'0 auto'}}>
+      <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:'0.6rem'}}>
+        <button className="btn-s" onClick={()=>setJob(null)}>← Jobs</button>
+        <div style={{fontFamily:'var(--font-head)',fontWeight:800,fontSize:'1.05rem'}}>✏️ Quel AP / OT?</div>
+      </div>
+      <div style={{padding:'0.6rem 0.8rem',borderRadius:10,background:'var(--bg2)',border:'1px solid var(--border)',fontSize:13,marginBottom:'0.6rem'}}>
+        <div style={{fontWeight:800}}>{job.title}</div>
+        <div style={{fontSize:11,color:'var(--muted)'}}>{job.start?localDateStr(new Date(job.start)):''}{job.location?' · '+job.location:''}</div>
+      </div>
+      {!dep.length&&<div style={{textAlign:'center',padding:'1.5rem',color:'var(--muted)',fontSize:13,lineHeight:1.5}}>Aucun AP / OT déposé sur cet événement.<br/>Choisis une autre job, ou dépose-le avec « Confirmer une job ».</div>}
+      {dep.map((x,i)=>{const g=genre(x);return(
         <div key={i} onClick={()=>setSel(x)} style={{padding:'0.7rem 0.8rem',marginBottom:'0.45rem',borderRadius:12,background:'var(--bg2)',border:'1px solid var(--border)',cursor:'pointer',touchAction:'manipulation'}}>
           <div style={{display:'flex',alignItems:'center',gap:8}}>
             <span style={{background:g.startsWith('E-')?'var(--accent)':'var(--bg3)',color:g.startsWith('E-')?'#fff':'var(--text)',fontWeight:800,fontSize:11,padding:'0.15rem 0.5rem',borderRadius:8,border:'1px solid var(--border)'}}>{g}</span>
             <span style={{fontWeight:800,fontSize:14}}>{x[3]||'(sans numéro)'}</span>
             <span style={{marginLeft:'auto',fontSize:11,color:'var(--muted)'}}>{String(x[0]).slice(0,10)}</span>
           </div>
-          <div style={{fontSize:13,marginTop:4}}>{x[5]||'(job sans nom)'}</div>
-          {x[7]&&<div style={{fontSize:11,color:'var(--muted)'}}>{x[7]}</div>}
+          <div style={{fontSize:12,marginTop:4,color:'var(--muted)'}}>par {x[1]||'?'}</div>
         </div>);})}
     </div>);
+  }
   const g=genre(sel);
   const stock=texteMateriel(lignesMat,autre);
   return(
@@ -2670,7 +2703,7 @@ function ModifierAP({emp,sid,notify,onClose}){
       </div>
       <div style={{padding:'0.6rem 0.8rem',borderRadius:10,background:'var(--bg2)',border:'1px solid var(--border)',fontSize:13,marginBottom:'0.4rem'}}>
         <div style={{fontWeight:800}}>{sel[5]||'(job sans nom)'}</div>
-        <div style={{fontSize:11,color:'var(--muted)'}}>{sel[7]||''} · déposé le {String(sel[0]).slice(0,10)}</div>
+        <div style={{fontSize:11,color:'var(--muted)'}}>{sel[7]||''} · déposé le {String(sel[0]).slice(0,10)} par {sel[1]||'?'}</div>
       </div>
       <div style={lbl}>Qu'est-ce qui est à corriger? (erreur, note de code oubliée…)</div>
       <textarea value={texte} onChange={e=>setTexte(e.target.value)} rows={4} placeholder="ex. j'ai oublié de noter le code du panneau : …  /  erreur : c'était 2 h, pas 3 h" style={{...champ,resize:'vertical'}}/>
@@ -8525,7 +8558,7 @@ function WelcomeScreen({emps,sid,calendarIds,notify,onRefresh,setNavBack,setMenu
   // ── BLOCAGE RAPIDE ──
   if(step==='modifier-ap')return(
     <div className="welcome" style={{justifyContent:'flex-start',paddingTop:'1rem'}}>
-      <ModifierAP emp={selEmp} sid={sid} notify={notify} onClose={()=>setStep(selEmp?'mode':'emps')}/>
+      <ModifierAP emp={selEmp} sid={sid} jobs={jobs} allJobs={allJobs} notify={notify} onClose={()=>setStep(selEmp?'mode':'emps')}/>
     </div>
   );
   if(step==='blocage-rapide')return(
@@ -8582,7 +8615,7 @@ function WelcomeScreen({emps,sid,calendarIds,notify,onRefresh,setNavBack,setMenu
         <div className="mode-btn" onClick={()=>{refreshCalJobs();setMode('confirm');setStep('job');}}>
           <div className="mode-icon">✅</div>
           <div style={{flex:1,minWidth:0}}><div className="mode-title">Confirmer une job</div><div className="mode-desc">Heures, dépl., coéquipiers, fichiers</div></div>
-          <div onClick={e=>{e.stopPropagation();setStep('modifier-ap');}} style={{flexShrink:0,marginLeft:8,padding:'0.5rem 0.6rem',borderRadius:10,background:'rgba(210,153,34,0.15)',border:'1.5px solid #d29922',color:'#d29922',fontWeight:800,fontSize:12,textAlign:'center',lineHeight:1.2,touchAction:'manipulation'}}>✏️<br/>Modifier<br/>AP / OT</div>
+          <div onClick={e=>{e.stopPropagation();refreshCalJobs();setStep('modifier-ap');}} style={{flexShrink:0,marginLeft:8,padding:'0.5rem 0.6rem',borderRadius:10,background:'rgba(210,153,34,0.15)',border:'1.5px solid #d29922',color:'#d29922',fontWeight:800,fontSize:12,textAlign:'center',lineHeight:1.2,touchAction:'manipulation'}}>✏️<br/>Modifier<br/>AP / OT</div>
         </div>
         <div className="mode-btn" style={{borderColor:'#d29922',borderWidth:2,boxShadow:'0 0 0 1px #d29922, 0 4px 14px rgba(210,153,34,0.25)',position:'relative'}} onClick={()=>{refreshCalJobs();setStep('blocage-rapide');}}>
           <span style={{position:'absolute',top:-9,right:12,background:'#d29922',color:'#fff',fontSize:10,fontWeight:800,letterSpacing:'0.08em',padding:'2px 9px',borderRadius:20}}>NOUVEAU</span>
