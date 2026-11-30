@@ -796,7 +796,7 @@ button{font-family:var(--font-body)}
 // v235 (2026-10-30): Le blocage se signale maintenant dans « Confirmer une job » (section
 //   « ⚠️ Signaler un blocage », envoyé avec la confirmation). Boutons retirés des cartes.
 //   Seul le bureau règle un blocage (dans le CRM).
-const APP_VERSION='v290';
+const APP_VERSION='v291';
 const APP_VERSION_DISPLAY=(()=>{const raw=APP_VERSION.replace(/^v/,'');return 'v'+raw[0]+'.'+raw.slice(1);})();
 
 const { useState, useEffect, useRef, useMemo } = React;
@@ -2545,7 +2545,7 @@ async function envoyerDepotCourriel(data,token){
     +(data.heures>0?'HEURES PRÉ-MARQUÉES PAR L\'EMPLOYÉ : '+data.heures+' h (aucun punch trouvé aujourd\'hui — à valider)\n\n':'')
     +'Date : '+localDateStr()+'\n\nEnvoyé depuis PunchPro — Saran Électrique';
   const to='info@saranelectrique.com';
-  const subjectTxt=(data.numerique?'✅ ':'')+'['+data.type+(data.numerique?' numérique':'')+'] '+(data.job||'Dépôt rapide')+' — '+data.employe;
+  const subjectTxt=(data.correction?'✏️ CORRECTION — ':'')+(data.numerique?'✅ ':'')+'['+data.type+(data.numerique?' numérique':'')+'] '+(data.job||'Dépôt rapide')+' — '+data.employe;
   const subjB64=(()=>{const by=new TextEncoder().encode(subjectTxt);let bin='';by.forEach(b=>bin+=String.fromCharCode(b));return btoa(bin);})();
   const msgHeader='To: '+to+'\r\n'+(data.cc?'Cc: '+data.cc+'\r\n':'')+'Subject: =?UTF-8?B?'+subjB64+'?=\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n';
   const bodyBytes=new TextEncoder().encode(body);
@@ -2578,6 +2578,110 @@ function Note10({value,onChange,fond}){
       <div style={{minWidth:46,textAlign:'right',fontWeight:800,fontSize:15,color:v>0?'var(--accent)':'var(--muted)'}}>{v>0?v+' / 10':'—'}</div>
     </div>
   </div>;
+}
+// v291 : « Modifier un AP / OT » — l'employé retrouve ses dépôts récents (AP, OT, E-AP, E-OT) et envoie une correction :
+// il écrit l'erreur / la note oubliée et peut ajouter du stock. Part au bureau par courriel (copie à l'employé) + une ligne « [CORRECTION] » dans l'onglet Dépôts.
+function ModifierAP({emp,sid,notify,onClose}){
+  const [rows,setRows]=useState(null);
+  const [errLoad,setErrLoad]=useState('');
+  const [sel,setSel]=useState(null);
+  const [texte,setTexte]=useState('');
+  const [lignesMat,setLignesMat]=useState([]);
+  const [autre,setAutre]=useState('');
+  const [voirRes,setVoirRes]=useState(false);
+  const [envoi,setEnvoi]=useState(false);
+  const [fini,setFini]=useState(null);
+  const [err,setErr]=useState('');
+  useEffect(()=>{let ok=true;(async()=>{
+    try{
+      const r=await gapi.client.sheets.spreadsheets.values.get({spreadsheetId:sid,range:'Dépôts!A2:M'});
+      const v=(r.result.values||[]).filter(x=>x[1]===emp.nom&&(x[2]==='AP'||x[2]==='OT')&&!/^\[CORRECTION/.test(x[9]||''));
+      v.sort((a,b)=>String(b[0]).localeCompare(String(a[0])));
+      if(ok)setRows(v.slice(0,30));
+    }catch(e){console.error(e);if(ok){setRows([]);setErrLoad('Impossible de lire tes dépôts (réseau?) — réessaie dans un instant.');}}
+  })();return()=>{ok=false;};},[sid,emp&&emp.nom]);
+  const genre=x=>/^\[AP numérique\]/.test(x[9]||'')?'E-AP':/^\[OT numérique\]/.test(x[9]||'')?'E-OT':x[2];
+  const champ={width:'100%',padding:'0.55rem',borderRadius:8,border:'1px solid var(--border)',background:'var(--bg3)',color:'var(--text)',fontSize:14,boxSizing:'border-box',fontFamily:'inherit'};
+  const lbl={fontSize:11,fontWeight:700,color:'var(--muted)',margin:'0.8rem 0 0.25rem',textTransform:'uppercase',letterSpacing:'0.04em'};
+  async function envoyer(){
+    if(envoi)return;
+    const stock=texteMateriel(lignesMat,autre);
+    if(!texte.trim()&&!stock){setErr('Écris l\'erreur ou la note à corriger, ou ajoute du stock avant d\'envoyer.');return;}
+    setEnvoi(true);
+    try{
+      const g=genre(sel);
+      const note='[CORRECTION de '+g+' '+(sel[3]||'')+'] '+(texte.trim()||'(stock ajouté)')+(stock?'\nSTOCK À AJOUTER :\n'+stock:'');
+      const job={id:sel[4]||'',title:sel[5]||'',location:sel[7]||'',start:sel[6]?sel[6]+'T12:00:00':undefined};
+      const origine=(sel[10]||'').split(' | ').filter(Boolean);
+      let ecrit=true;
+      try{await enregistrerDepot(sid,emp,job,{type:sel[2],numero:sel[3],note,fichiers:[]});}catch(e){console.error(e);ecrit=false;}
+      const token=gapi.client.getToken()&&gapi.client.getToken().access_token;
+      let moi='';
+      if(token){try{const ui=await (await fetch('https://www.googleapis.com/oauth2/v3/userinfo',{headers:{'Authorization':'Bearer '+token}})).json();moi=(ui.email||'').toLowerCase();}catch(e){}}
+      const cc=moi&&moi!=='info@saranelectrique.com'?moi:'';
+      let ok=false;
+      if(token)ok=await envoyerDepotCourriel({employe:emp.nom,type:sel[2],correction:true,job:sel[5],adresse:sel[7],numero:sel[3],note:note+(origine.length?'\n\n(Document original en pièce jointe plus bas)':''),fichiers:origine,heures:0,cc},token);
+      setFini({ok,ecrit,cc,g,num:sel[3]});
+    }catch(e){console.error(e);setErr('Erreur : '+e.message+' — rien n\'a été perdu, tu peux réessayer.');}
+    setEnvoi(false);
+  }
+  const popup=err&&<div style={{position:'fixed',inset:0,zIndex:10003,background:'rgba(0,0,0,0.75)',display:'flex',alignItems:'center',justifyContent:'center',padding:'1.2rem'}}><div style={{background:'#b3261e',color:'#fff',borderRadius:18,maxWidth:360,width:'100%',padding:'1.4rem',textAlign:'center'}}><div style={{fontSize:46}}>⚠️</div><div style={{fontWeight:800,fontSize:'1.1rem',margin:'0.4rem 0 1rem',lineHeight:1.35}}>{err}</div><button onClick={()=>setErr('')} style={{width:'100%',padding:'0.8rem',borderRadius:12,border:'none',background:'#fff',color:'#b3261e',fontWeight:800,fontSize:16,cursor:'pointer'}}>OK</button></div></div>;
+  if(fini)return(
+    <div style={{width:'100%',maxWidth:440,margin:'0 auto',textAlign:'center',padding:'1.4rem 0.5rem'}}>
+      <div style={{fontSize:44}}>{fini.ok?'✅':'⚠️'}</div>
+      <div style={{fontWeight:800,fontSize:'1.1rem',margin:'0.4rem 0'}}>Correction de {fini.g} {fini.num} envoyée</div>
+      <div style={{fontSize:13,lineHeight:1.5,color:'var(--muted)'}}>{fini.ok?'📧 Courriel envoyé au bureau (info@saranelectrique.com)'+(fini.cc?' — copie à '+fini.cc:''):'⚠️ Le courriel n\'est pas parti — préviens le bureau'}{!fini.ecrit&&<><br/>⚠️ Non gardée dans la feuille Dépôts</>}</div>
+      <button className="btn-p" style={{width:'100%',marginTop:'1rem'}} onClick={onClose}>OK</button>
+    </div>);
+  if(envoi)return(
+    <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.85)',zIndex:10001,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',gap:14,color:'#fff'}}>
+      <div style={{width:38,height:38,border:'4px solid rgba(255,255,255,.2)',borderTopColor:'#ff7a1a',borderRadius:'50%',animation:'ppspin .8s linear infinite'}}></div>
+      <div style={{fontWeight:800,fontSize:16}}>Envoi de la correction…</div>
+    </div>);
+  if(!sel)return(
+    <div style={{width:'100%',maxWidth:440,margin:'0 auto'}}>
+      <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:'0.6rem'}}>
+        <button className="btn-s" onClick={onClose}>← Retour</button>
+        <div style={{fontFamily:'var(--font-head)',fontWeight:800,fontSize:'1.05rem'}}>✏️ Modifier un AP / OT</div>
+      </div>
+      <div style={{fontSize:12,color:'var(--muted)',marginBottom:'0.7rem',lineHeight:1.45}}>Choisis le document à corriger. Tu écris l'erreur (ou la note oubliée) et tu peux ajouter du stock — ça part au bureau.</div>
+      {rows===null&&<div style={{textAlign:'center',padding:'2rem',color:'var(--muted)'}}>⏳ Chargement de tes dépôts…</div>}
+      {errLoad&&<div style={{padding:'0.7rem',borderRadius:10,background:'rgba(255,77,77,0.15)',border:'1px solid #ff4d4d',fontSize:13}}>{errLoad}</div>}
+      {rows&&!rows.length&&!errLoad&&<div style={{textAlign:'center',padding:'2rem',color:'var(--muted)'}}>Aucun AP / OT trouvé à ton nom.</div>}
+      {rows&&rows.map((x,i)=>{const g=genre(x);return(
+        <div key={i} onClick={()=>setSel(x)} style={{padding:'0.7rem 0.8rem',marginBottom:'0.45rem',borderRadius:12,background:'var(--bg2)',border:'1px solid var(--border)',cursor:'pointer',touchAction:'manipulation'}}>
+          <div style={{display:'flex',alignItems:'center',gap:8}}>
+            <span style={{background:g.startsWith('E-')?'var(--accent)':'var(--bg3)',color:g.startsWith('E-')?'#fff':'var(--text)',fontWeight:800,fontSize:11,padding:'0.15rem 0.5rem',borderRadius:8,border:'1px solid var(--border)'}}>{g}</span>
+            <span style={{fontWeight:800,fontSize:14}}>{x[3]||'(sans numéro)'}</span>
+            <span style={{marginLeft:'auto',fontSize:11,color:'var(--muted)'}}>{String(x[0]).slice(0,10)}</span>
+          </div>
+          <div style={{fontSize:13,marginTop:4}}>{x[5]||'(job sans nom)'}</div>
+          {x[7]&&<div style={{fontSize:11,color:'var(--muted)'}}>{x[7]}</div>}
+        </div>);})}
+    </div>);
+  const g=genre(sel);
+  const stock=texteMateriel(lignesMat,autre);
+  return(
+    <div style={{width:'100%',maxWidth:440,margin:'0 auto'}}>
+      {popup}
+      <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:'0.6rem'}}>
+        <button className="btn-s" onClick={()=>setSel(null)}>← Liste</button>
+        <div style={{fontFamily:'var(--font-head)',fontWeight:800,fontSize:'1.05rem'}}>✏️ Corriger {g} {sel[3]}</div>
+      </div>
+      <div style={{padding:'0.6rem 0.8rem',borderRadius:10,background:'var(--bg2)',border:'1px solid var(--border)',fontSize:13,marginBottom:'0.4rem'}}>
+        <div style={{fontWeight:800}}>{sel[5]||'(job sans nom)'}</div>
+        <div style={{fontSize:11,color:'var(--muted)'}}>{sel[7]||''} · déposé le {String(sel[0]).slice(0,10)}</div>
+      </div>
+      <div style={lbl}>Qu'est-ce qui est à corriger? (erreur, note de code oubliée…)</div>
+      <textarea value={texte} onChange={e=>setTexte(e.target.value)} rows={4} placeholder="ex. j'ai oublié de noter le code du panneau : …  /  erreur : c'était 2 h, pas 3 h" style={{...champ,resize:'vertical'}}/>
+      <div style={{...lbl,color:'var(--accent)'}}>Stock à ajouter (optionnel)</div>
+      <MaterielPicker lignes={lignesMat} onChange={setLignesMat} onApercu={()=>setVoirRes(true)}/>
+      <div style={lbl}>Autre matériel (si pas dans le catalogue)</div>
+      <textarea value={autre} onChange={e=>setAutre(e.target.value)} rows={2} style={{...champ,resize:'vertical'}}/>
+      {voirRes&&stock&&<div style={{marginTop:'0.6rem',padding:'0.6rem 0.8rem',borderRadius:10,background:'var(--bg2)',border:'1px solid var(--border)',fontSize:12,whiteSpace:'pre-wrap'}}><b>Stock ajouté :</b>{'\n'}{stock}</div>}
+      <button className="btn-p" style={{width:'100%',marginTop:'1rem'}} onClick={envoyer}>📧 Envoyer la correction au bureau</button>
+      <div style={{fontSize:11,color:'var(--muted)',textAlign:'center',marginTop:6}}>Courriel au bureau avec copie à toi{/^E-/.test(g)?' · le document original est joint en lien':''}.</div>
+    </div>);
 }
 function DepotRapide({emps,emp:empProp,sid,jobs,allJobs,calendarIds,notify,onClose,onJobCreated,depart}){
   const [emp,setEmp]=useState(empProp||null);
@@ -7950,7 +8054,7 @@ function WelcomeScreen({emps,sid,calendarIds,notify,onRefresh,setNavBack,setMenu
     else if(step==='duration-out')setStep('mode');
     else if(step==='history'||step==='projets'||step==='agenda-emp'||step==='mon-dashboard')setStep('mode');
     else if(step==='admin-team'||step==='config-emp')setStep('mode');
-    else if(step==='depot-rapide'||step==='blocage-rapide')setStep(selEmp?'mode':'emps');
+    else if(step==='depot-rapide'||step==='blocage-rapide'||step==='modifier-ap')setStep(selEmp?'mode':'emps');
     else setStep('emps');
   }
 
@@ -8419,6 +8523,11 @@ function WelcomeScreen({emps,sid,calendarIds,notify,onRefresh,setNavBack,setMenu
   // ── MODE SELECTION ──
   // ── DÉPÔT RAPIDE AP / OT ──
   // ── BLOCAGE RAPIDE ──
+  if(step==='modifier-ap')return(
+    <div className="welcome" style={{justifyContent:'flex-start',paddingTop:'1rem'}}>
+      <ModifierAP emp={selEmp} sid={sid} notify={notify} onClose={()=>setStep(selEmp?'mode':'emps')}/>
+    </div>
+  );
   if(step==='blocage-rapide')return(
     <div className="welcome" style={{justifyContent:'flex-start',paddingTop:'1rem'}}>
       <BlocageRapide emps={emps} emp={selEmp} sid={sid} jobs={jobs} allJobs={allJobs} calendarIds={calendarIds}
@@ -8472,7 +8581,8 @@ function WelcomeScreen({emps,sid,calendarIds,notify,onRefresh,setNavBack,setMenu
         )}
         <div className="mode-btn" onClick={()=>{refreshCalJobs();setMode('confirm');setStep('job');}}>
           <div className="mode-icon">✅</div>
-          <div><div className="mode-title">Confirmer une job</div><div className="mode-desc">Heures, dépl., coéquipiers, fichiers</div></div>
+          <div style={{flex:1,minWidth:0}}><div className="mode-title">Confirmer une job</div><div className="mode-desc">Heures, dépl., coéquipiers, fichiers</div></div>
+          <div onClick={e=>{e.stopPropagation();setStep('modifier-ap');}} style={{flexShrink:0,marginLeft:8,padding:'0.5rem 0.6rem',borderRadius:10,background:'rgba(210,153,34,0.15)',border:'1.5px solid #d29922',color:'#d29922',fontWeight:800,fontSize:12,textAlign:'center',lineHeight:1.2,touchAction:'manipulation'}}>✏️<br/>Modifier<br/>AP / OT</div>
         </div>
         <div className="mode-btn" style={{borderColor:'#d29922',borderWidth:2,boxShadow:'0 0 0 1px #d29922, 0 4px 14px rgba(210,153,34,0.25)',position:'relative'}} onClick={()=>{refreshCalJobs();setStep('blocage-rapide');}}>
           <span style={{position:'absolute',top:-9,right:12,background:'#d29922',color:'#fff',fontSize:10,fontWeight:800,letterSpacing:'0.08em',padding:'2px 9px',borderRadius:20}}>NOUVEAU</span>
