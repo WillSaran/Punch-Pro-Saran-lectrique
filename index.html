@@ -796,7 +796,7 @@ button{font-family:var(--font-body)}
 // v235 (2026-10-30): Le blocage se signale maintenant dans « Confirmer une job » (section
 //   « ⚠️ Signaler un blocage », envoyé avec la confirmation). Boutons retirés des cartes.
 //   Seul le bureau règle un blocage (dans le CRM).
-const APP_VERSION='v292';
+const APP_VERSION='v293';
 const APP_VERSION_DISPLAY=(()=>{const raw=APP_VERSION.replace(/^v/,'');return 'v'+raw[0]+'.'+raw.slice(1);})();
 
 const { useState, useEffect, useRef, useMemo } = React;
@@ -1009,6 +1009,13 @@ function getWeek(d){
   const w1=new Date(dt.getFullYear(),0,4);
   return dt.getFullYear()+'-S'+String(1+Math.round(((dt-w1)/86400000-3+(w1.getDay()+6)%7)/7)).padStart(2,'0');
 }
+// v293 : lundi de la semaine ISO « AAAA-Snn » (semaine 1 = celle qui contient le 4 janvier) — même règle que getWeek().
+// Avant, weekRangeLabel et offsetWeek partaient du 1er janvier : décalage d'une semaine les années où le 1er janvier tombe vendredi/samedi/dimanche (2021-2023, 2027, 2028…).
+function lundiSemaineISO(year,week){
+  const j4=new Date(year,0,4);const m=new Date(j4);
+  m.setDate(j4.getDate()-((j4.getDay()+6)%7)+(week-1)*7);
+  return m;
+}
 function getMois(d){const dt=new Date(d);return dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0');}
 // Transforme un label ISO "2026-S32" en affichage lisible : plage de dates
 // (ex: "9 – 15 août") + numéro de semaine DANS le mois (S1..S4/5), plus
@@ -1017,10 +1024,7 @@ function weekRangeLabel(weekLabel){
   try{
     const[yr,sw]=String(weekLabel).split('-S');
     const year=parseInt(yr),week=parseInt(sw);
-    const jan1=new Date(year,0,1);
-    const dayOfWeek=jan1.getDay()||7;
-    const monday=new Date(jan1);
-    monday.setDate(jan1.getDate()+(week-1)*7-(dayOfWeek-1));
+    const monday=lundiSemaineISO(year,week);
     const sunday=new Date(monday);sunday.setDate(monday.getDate()+6);
     const moisAbr=['janv.','févr.','mars','avr.','mai','juin','juil.','août','sept.','oct.','nov.','déc.'];
     const wOfMonth=Math.ceil(monday.getDate()/7);
@@ -5702,11 +5706,7 @@ function EmployeeHistory({emp,sid,notify,folders,calendarIds,allEmps,onJobsRefre
       const[yr,sw]=weekLabel.split('-S');
       const year=parseInt(yr); const week=parseInt(sw)+delta;
       // Trouver le lundi de cette semaine-numéro
-      const jan1=new Date(year,0,1);
-      const dayOfWeek=jan1.getDay()||7;
-      const monday=new Date(jan1);
-      monday.setDate(jan1.getDate()+(week-1)*7-(dayOfWeek-1));
-      return getWeek(monday);
+      return getWeek(lundiSemaineISO(year,week));
     }catch(e){return weekLabel;}
   }
 
