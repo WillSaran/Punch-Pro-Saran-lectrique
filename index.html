@@ -796,7 +796,7 @@ button{font-family:var(--font-body)}
 // v235 (2026-10-30): Le blocage se signale maintenant dans « Confirmer une job » (section
 //   « ⚠️ Signaler un blocage », envoyé avec la confirmation). Boutons retirés des cartes.
 //   Seul le bureau règle un blocage (dans le CRM).
-const APP_VERSION='v293';
+const APP_VERSION='v294';
 const APP_VERSION_DISPLAY=(()=>{const raw=APP_VERSION.replace(/^v/,'');return 'v'+raw[0]+'.'+raw.slice(1);})();
 
 const { useState, useEffect, useRef, useMemo } = React;
@@ -9037,6 +9037,8 @@ function aplatirCatalogue(){
     if(opts)opts.forEach(o0=>{const o=(o0&&typeof o0==='object')?o0:{opt:o0};out.push({cat,sous:i.sousGrp||i.desc,bloc:i.bloc||'',opt:String(o.opt),codeOpt:o.code||'',typ:i.typ||'',code:o.code||i.code,desc:i.desc+' ('+o.opt+')',unite:i.unite||'un'});});
     else out.push({cat,sous:i.sous||'',typ:i.typ||'',code:i.code,desc:i.desc,unite:i.unite||'un',crm:!!i.crm});
   }));
+  // AP / OT : le fil et le câble se comptent toujours en mètres (le conduit reste en pieds)
+  out.forEach(i=>{if(/^(pi|ft)$/i.test(i.unite)&&(i.cat==='Fils'||/^RW(250BLKALU|2WHTALU)$/.test(i.code))){i.unite='m';i.desc=i.desc.replace('(au pied)','(au mètre)');}});
   return out;
 }
 function MaterielPicker({lignes,onChange,onApercu}){
