@@ -796,7 +796,11 @@ button{font-family:var(--font-body)}
 // v235 (2026-10-30): Le blocage se signale maintenant dans « Confirmer une job » (section
 //   « ⚠️ Signaler un blocage », envoyé avec la confirmation). Boutons retirés des cartes.
 //   Seul le bureau règle un blocage (dans le CRM).
-const APP_VERSION='v294';
+// v295 (2026-12-08): Messages vocaux lisibles partout (iPhone inclus) — l'app enregistre
+//   maintenant en .m4a quand le téléphone le permet; sinon le .webm est converti en .wav
+//   (mono 16 kHz) avant l'envoi sur Drive. Si la conversion échoue, le fichier d'origine
+//   est envoyé comme avant. Le type de la pièce jointe suit maintenant l'extension.
+const APP_VERSION='v295';
 const APP_VERSION_DISPLAY=(()=>{const raw=APP_VERSION.replace(/^v/,'');return 'v'+raw[0]+'.'+raw.slice(1);})();
 
 const { useState, useEffect, useRef, useMemo } = React;
@@ -2233,6 +2237,31 @@ function vocalNomFichier(empName,jobName,ext){
   const job=String(jobName||'').replace(/[\\\/:*?"<>|_#]+/g,' ').replace(/\s+/g,' ').trim().slice(0,60);
   return 'VOCAL_'+vocalInitiales(empName)+'_'+(job && job.toLowerCase()!=='punch' ? job+'_' : '')+quand+'.'+ext;
 }
+// v295 : les vocaux doivent jouer partout (iPhone inclus). L'iPhone ne lit pas le .webm.
+// On demande d'abord du .m4a (AAC) au téléphone; si le navigateur ne sait faire que du
+// .webm/.ogg, on convertit en .wav (mono 16 kHz) avant l'envoi. Si la conversion échoue,
+// on envoie le fichier d'origine (rien n'est perdu).
+async function vocalVersWav(blob){
+  const AC=window.AudioContext||window.webkitAudioContext;
+  if(!AC||typeof OfflineAudioContext==='undefined')throw new Error('AudioContext indisponible');
+  const ac=new AC();
+  let decoded;
+  try{decoded=await ac.decodeAudioData(await blob.arrayBuffer());}finally{try{ac.close();}catch(e){}}
+  const rate=16000;
+  const off=new OfflineAudioContext(1,Math.max(1,Math.ceil(decoded.duration*rate)),rate);
+  const src=off.createBufferSource();src.buffer=decoded;src.connect(off.destination);src.start(0);
+  const pcm=(await off.startRendering()).getChannelData(0);
+  const buf=new ArrayBuffer(44+pcm.length*2),v=new DataView(buf);
+  const w=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
+  w(0,'RIFF');v.setUint32(4,36+pcm.length*2,true);w(8,'WAVE');w(12,'fmt ');
+  v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);
+  w(36,'data');v.setUint32(40,pcm.length*2,true);
+  for(let i=0;i<pcm.length;i++){const s=Math.max(-1,Math.min(1,pcm[i]));v.setInt16(44+i*2,s<0?s*0x8000:s*0x7FFF,true);}
+  return new Blob([buf],{type:'audio/wav'});
+}
+// Type MIME d'un vocal d'après l'extension du nom de fichier (pour les pièces jointes).
+function vocalMimeDepuisNom(nom){const n=String(nom||'').toLowerCase();return n.endsWith('.m4a')?'audio/mp4':n.endsWith('.wav')?'audio/wav':n.endsWith('.ogg')?'audio/ogg':'audio/webm';}
 function VoiceNoteRecorder({empName,jobName,calendarIds,calEventTitle,onUploaded,notify,folderId,label}){
   const [recording,setRecording]=useState(false);
   const [uploading,setUploading]=useState(false);
@@ -2257,7 +2286,8 @@ function VoiceNoteRecorder({empName,jobName,calendarIds,calEventTitle,onUploaded
     try{
       const stream=await navigator.mediaDevices.getUserMedia({audio:true});
       streamRef.current=stream;
-      const candidates=['audio/webm;codecs=opus','audio/webm','audio/mp4'];
+      // v295 : .m4a en premier (lisible sur iPhone); .webm seulement en dernier recours (converti en .wav à l'envoi)
+      const candidates=['audio/mp4;codecs=mp4a.40.2','audio/mp4','audio/webm;codecs=opus','audio/webm'];
       const mimeType=candidates.find(t=>MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(t))||'';
       const mr=mimeType?new MediaRecorder(stream,{mimeType}):new MediaRecorder(stream);
       chunksRef.current=[];
@@ -2270,11 +2300,16 @@ function VoiceNoteRecorder({empName,jobName,calendarIds,calEventTitle,onUploaded
         // à l'API Drive, ça cassait l'aperçu/lecture dans Drive (fichier
         // "non compatible" même si l'enregistrement était valide). On ne
         // garde que le type de base pour le Blob/fichier uploadé.
-        const baseMime=(mr.mimeType||'audio/webm').split(';')[0].trim()||'audio/webm';
-        const blob=new Blob(chunksRef.current,{type:baseMime});
+        let baseMime=(mr.mimeType||'audio/webm').split(';')[0].trim()||'audio/webm';
+        let blob=new Blob(chunksRef.current,{type:baseMime});
         if(blob.size<500){notify('Enregistrement trop court — réessaie','warn');setRecording(false);setSeconds(0);return;}
         setUploading(true);
-        const ext=baseMime==='audio/mp4'?'m4a':baseMime==='audio/ogg'?'ogg':'webm';
+        // v295 : .webm/.ogg → .wav pour que le vocal joue sur iPhone
+        if(baseMime!=='audio/mp4'){
+          try{blob=await vocalVersWav(blob);baseMime='audio/wav';}
+          catch(e){console.warn('Conversion WAV impossible — envoi du fichier d\'origine',e);}
+        }
+        const ext=baseMime==='audio/mp4'?'m4a':baseMime==='audio/wav'?'wav':baseMime==='audio/ogg'?'ogg':'webm';
         const fname=vocalNomFichier(empName,jobName,ext);   // v239 : VOCAL_PB_Job_2026-11-05_14h32.webm
         const file=new File([blob],fname,{type:baseMime});
         const result=await uploadToDrive(file,empName,jobName||'punch',folderId||null);
@@ -3161,7 +3196,7 @@ function ChercherBlocages({emp,sid,calendarIds,notify}){
             <div style={{borderTop:'1px solid var(--border)',paddingTop:'0.5rem'}}>
               <textarea value={note} onChange={e=>setNote(e.target.value)} rows={2} placeholder="Note à ajouter (facultatif)…" style={{...champ,marginBottom:'0.4rem',resize:'vertical'}}/>
               <VoiceNoteRecorder empName={emp.nom} jobName={b.job} calendarIds={calendarIds} calEventTitle={b.job||null} folderId={dossier}
-                onUploaded={raw=>{const [u,nom]=raw.split('|');const m=u.match(/\/d\/([^/]+)/);setAjouts(p=>[...p,m?{k:'fichier',nom:nom||'Mémo vocal',id:m[1],mime:'audio/webm'}:{k:'lien',url:u,nom:nom||'Mémo vocal'}]);}} notify={notify}/>
+                onUploaded={raw=>{const [u,nom]=raw.split('|');const m=u.match(/\/d\/([^/]+)/);setAjouts(p=>[...p,m?{k:'fichier',nom:nom||'Mémo vocal',id:m[1],mime:vocalMimeDepuisNom(nom)}:{k:'lien',url:u,nom:nom||'Mémo vocal'}]);}} notify={notify}/>
               <label style={{display:'inline-block',padding:'0.45rem 0.8rem',borderRadius:8,border:'1px solid var(--border)',fontSize:13,cursor:'pointer',marginBottom:'0.4rem'}}>
                 📷 Ajouter des photos<input type="file" accept="image/*,video/*" multiple style={{display:'none'}} onChange={e=>{const l=[...e.target.files];e.target.value='';photos(l);}}/>
               </label>
@@ -7339,7 +7374,7 @@ function BlocageSection({value,onChange,emp,jobName,calendarIds,notify,titre,san
         ))}
       </div>
       <VoiceNoteRecorder empName={emp.nom} jobName={jobName} calendarIds={calendarIds} calEventTitle={jobName||null} folderId={dossier}
-        onUploaded={raw=>{const [u,nom]=raw.split('|');const m=u.match(/\/d\/([^/]+)/);vRef.current={...vRef.current,pj:[...(vRef.current.pj||[]),m?{k:'fichier',nom:nom||'Mémo vocal',id:m[1],mime:'audio/webm'}:{k:'lien',url:u,nom:nom||'Mémo vocal'}]};onChange(vRef.current);}} notify={notify}/>
+        onUploaded={raw=>{const [u,nom]=raw.split('|');const m=u.match(/\/d\/([^/]+)/);vRef.current={...vRef.current,pj:[...(vRef.current.pj||[]),m?{k:'fichier',nom:nom||'Mémo vocal',id:m[1],mime:vocalMimeDepuisNom(nom)}:{k:'lien',url:u,nom:nom||'Mémo vocal'}]};onChange(vRef.current);}} notify={notify}/>
       <label style={{display:'inline-block',padding:'0.45rem 0.8rem',borderRadius:8,border:'1px solid var(--border)',fontSize:13,cursor:'pointer',marginBottom:'0.4rem'}}>
         {enCours.length?'📷 + Ajouter une autre photo':'📷 Photos du blocage'}<input type="file" accept="image/*,video/*" multiple style={{display:'none'}} onChange={e=>{const l=[...e.target.files];e.target.value='';ajouterPhotos(l);}}/>
       </label>
