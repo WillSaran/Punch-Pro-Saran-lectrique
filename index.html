@@ -800,7 +800,7 @@ button{font-family:var(--font-body)}
 //   maintenant en .m4a quand le téléphone le permet; sinon le .webm est converti en .wav
 //   (mono 16 kHz) avant l'envoi sur Drive. Si la conversion échoue, le fichier d'origine
 //   est envoyé comme avant. Le type de la pièce jointe suit maintenant l'extension.
-const APP_VERSION='v295';
+const APP_VERSION='v296';
 const APP_VERSION_DISPLAY=(()=>{const raw=APP_VERSION.replace(/^v/,'');return 'v'+raw[0]+'.'+raw.slice(1);})();
 
 const { useState, useEffect, useRef, useMemo } = React;
@@ -2572,9 +2572,9 @@ const PAD_SERVICE_ID='1CI-OuXIuiSKUksL7BUyGAN__tRPxbklB';
 
 async function envoyerDepotCourriel(data,token){
   const lignes=(data.fichiers||[]).map(raw=>{const p=raw.split('|');return '  - '+(p[1]||'fichier')+'\n    '+p[0];});
-  const label=data.type==='AP'?'Appel de service':'Ordre de travail';
+  const label=data.type==='MEMO'?'mémo vocal':data.type==='AP'?'Appel de service':'Ordre de travail';
   const nomDoc=data.type==='OT'?'un ordre de travail':'un appel de service';
-  const body=(data.numerique?'✅ CONFIRMATION — nouvel '+(data.type==='OT'?'ordre de travail':'appel de service')+' électronique (en essai).\n\n':'')+'Bonjour,\n\n'+data.employe+(data.numerique?' a REMPLI '+nomDoc+' dans l\'application PunchPro (PDF créé automatiquement) pour la job :\n':' a déposé un(e) '+label+' ('+data.type+') pour la job :\n')+(data.job||'—')+'\n'
+  const body=(data.type==='MEMO'?'🎤 E-MEMO — mémo vocal à écouter.\n\n':'')+(data.numerique?'✅ CONFIRMATION — nouvel '+(data.type==='OT'?'ordre de travail':'appel de service')+' électronique (en essai).\n\n':'')+'Bonjour,\n\n'+data.employe+(data.numerique?' a REMPLI '+nomDoc+' dans l\'application PunchPro (PDF créé automatiquement) pour la job :\n':' a déposé un(e) '+label+' ('+data.type+') pour la job :\n')+(data.job||'—')+'\n'
     +(data.adresse?'Adresse : '+data.adresse+'\n':'')
     +(data.numero?'Numéro : '+data.numero+'\n':'')
     +'\nFICHIERS (dossier PAD SERVICE À TRAITER) :\n'+(lignes.length?lignes.join('\n'):'  (aucun fichier)')+'\n\n'
@@ -3218,8 +3218,70 @@ function ChercherBlocages({emp,sid,calendarIds,notify}){
   );
 }
 // v283 : « Faire l'AP » (appel de service électronique) directement dans Confirmer une job et le Punch OUT — marqué NOUVEAU
+// v296 : « E-MEMO » — mémo vocal rapide (décrire une job, énumérer du stock…). Un ou plusieurs vocaux + une note facultative.
+// Va dans PAD SERVICE À TRAITER (Drive), dans l'onglet Dépôts (type MEMO, numéro MEMO-xxxx) et par courriel au bureau (copie à l'employé).
+const MEMO_SUJETS=['🗒️ Description de la job','📦 Liste de stock','🔧 Reste à faire','Autre'];
+function EMemo({emp,jobName,jobEvent,sid,calendarIds,notify,onClose}){
+  const [sujets,setSujets]=useState([]);
+  const [vocaux,setVocaux]=useState([]);   // ['url|nom']
+  const [note,setNote]=useState('');
+  const [envoi,setEnvoi]=useState(false);
+  const [fini,setFini]=useState(null);
+  const [err,setErr]=useState('');
+  const bascule=t=>setSujets(a=>a.includes(t)?a.filter(x=>x!==t):[...a,t]);
+  const champ={width:'100%',padding:'0.55rem',borderRadius:8,border:'1px solid var(--border)',background:'var(--bg3)',color:'var(--text)',fontSize:14,boxSizing:'border-box',fontFamily:'inherit'};
+  async function envoyer(){
+    if(envoi)return;
+    setErr('');
+    if(!vocaux.length&&!note.trim()){setErr('Enregistre au moins un vocal (ou écris une note).');return;}
+    setEnvoi(true);
+    try{
+      const numero=await prochainNumeroAP(sid,emp,'MEMO-');
+      const adresse=(jobEvent&&jobEvent.location)||'';
+      const sujetTxt=sujets.length?sujets.join(', ').replace(/[🗒️📦🔧]️?\s?/g,''):'';
+      const noteFinale='[E-MEMO vocal]'+(sujetTxt?' ('+sujetTxt+')':'')+(note.trim()?' '+note.trim():'');
+      const jobObj={id:(jobEvent&&jobEvent.id)||'',title:jobName,location:adresse,start:jobEvent&&jobEvent.start};
+      if(sid){try{await enregistrerDepot(sid,emp,jobObj,{type:'MEMO',numero,note:noteFinale,fichiers:vocaux});}catch(e){console.error(e);notify('Attention : mémo non gardé dans la feuille (le courriel part quand même)','warn');}}
+      const token=gapi.client.getToken()&&gapi.client.getToken().access_token;
+      let ok=false,moi='';
+      if(token){try{const ui=await (await fetch('https://www.googleapis.com/oauth2/v3/userinfo',{headers:{'Authorization':'Bearer '+token}})).json();moi=(ui.email||'').toLowerCase();}catch(e){}}
+      const cc=moi&&moi!=='info@saranelectrique.com'?moi:'';
+      if(token)ok=await envoyerDepotCourriel({employe:emp.nom,type:'MEMO',job:jobName,adresse,numero,note:(sujetTxt?'Sujet : '+sujetTxt+'\n':'')+note.trim(),fichiers:vocaux,heures:0,cc},token);
+      setFini({ok,numero,cc});
+    }catch(e){console.error(e);setErr('Erreur : '+e.message+' — rien n\'a été perdu, tu peux réessayer.');}
+    setEnvoi(false);
+  }
+  if(fini)return(
+    <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.8)',zIndex:10001,display:'flex',alignItems:'center',justifyContent:'center',padding:'1rem'}}>
+      <div style={{background:'var(--bg2, #161b22)',borderRadius:18,maxWidth:380,width:'100%',padding:'1.4rem',textAlign:'center'}}>
+        <div style={{fontSize:44}}>{fini.ok?'✅':'⚠️'}</div>
+        <div style={{fontWeight:800,fontSize:'1.1rem',margin:'0.4rem 0'}}>E-MEMO {fini.numero} envoyé</div>
+        <div style={{fontSize:13,lineHeight:1.5,color:'var(--muted)'}}>🎤 Vocal déposé dans le Drive<br/>{fini.ok?'📧 Courriel envoyé au bureau (info@saranelectrique.com)'+(fini.cc?' — copie à '+fini.cc:''):'⚠️ Le courriel n\'est pas parti — préviens le bureau'}</div>
+        <button className="btn-p" style={{width:'100%',marginTop:'1rem'}} onClick={()=>onClose(true,null,fini.numero)}>OK</button>
+      </div>
+    </div>);
+  return(
+    <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.7)',zIndex:9998,overflowY:'auto',padding:'0.8rem',display:'flex',alignItems:'flex-start',justifyContent:'center'}}>
+      <div style={{background:'var(--bg2, #161b22)',borderRadius:18,maxWidth:420,width:'100%',padding:'1.2rem',marginTop:'1rem'}}>
+        <div style={{fontFamily:'var(--font-head)',fontWeight:800,fontSize:'1.05rem'}}>🎤 E-MEMO — {jobName}</div>
+        <div style={{fontSize:12,color:'var(--muted)',margin:'0.2rem 0 0.8rem'}}>Parle pour décrire la job ou énumérer ton stock. Tu peux faire plusieurs vocaux.</div>
+        <div style={{display:'flex',flexWrap:'wrap',gap:6,marginBottom:'0.8rem'}}>
+          {MEMO_SUJETS.map(t=>{const on=sujets.includes(t);return <div key={t} onClick={()=>bascule(t)} style={{padding:'0.35rem 0.7rem',borderRadius:16,fontSize:12,fontWeight:on?800:500,cursor:'pointer',touchAction:'manipulation',background:on?'var(--emp,var(--accent))':'var(--bg3)',color:on?'#fff':'var(--text)'}}>{t}</div>;})}
+        </div>
+        <VoiceNoteRecorder label={vocaux.length?'🎤 Ajouter un autre vocal':'🎤 Enregistrer un vocal'} empName={emp.nom} jobName={jobName} calendarIds={calendarIds} calEventTitle={jobName} folderId={PAD_SERVICE_ID} onUploaded={u=>setVocaux(a=>[...a,u])} notify={notify}/>
+        {vocaux.map((u,i)=>{const p=u.split('|');return <div key={i} style={{display:'flex',alignItems:'center',gap:6,fontSize:12,margin:'0.25rem 0'}}>
+          <span>🎤</span><a href={p[0]} target="_blank" rel="noreferrer" style={{color:'var(--accent)',flex:1,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>Vocal {i+1}</a>
+          <span onClick={()=>setVocaux(a=>a.filter((_,k)=>k!==i))} style={{cursor:'pointer',color:'var(--danger)',padding:'0 0.4rem'}}>✕</span></div>;})}
+        <div style={{fontSize:11,fontWeight:700,color:'var(--muted)',margin:'0.8rem 0 0.25rem',textTransform:'uppercase',letterSpacing:'0.04em'}}>Note écrite (facultatif)</div>
+        <textarea value={note} onChange={e=>setNote(e.target.value)} rows={3} placeholder="Ex. : il manque 2 boîtes, je reviens jeudi…" style={champ}/>
+        {err&&<div style={{background:'rgba(248,81,73,0.15)',border:'1px solid var(--danger)',color:'var(--danger)',borderRadius:8,padding:'0.5rem 0.7rem',fontSize:12,margin:'0.6rem 0'}}>{err}</div>}
+        <button className="btn-p" disabled={envoi} style={{width:'100%',marginTop:'0.8rem'}} onClick={envoyer}>{envoi?'⏳ Envoi…':'📤 Envoyer le mémo'}</button>
+        <button className="btn-s" style={{width:'100%',marginTop:'0.5rem'}} onClick={()=>onClose(false,null,null)}>Annuler</button>
+      </div>
+    </div>);
+}
 function BoutonAP({emp,emps,jobName,jobs,jobEvent,date,sid,calendarIds,notify,compact}){
-  const [ouvert,setOuvert]=useState(null);   // null | 'AP' | 'OT'
+  const [ouvert,setOuvert]=useState(null);   // null | 'AP' | 'OT' | 'MEMO'
   const [faits,setFaits]=useState({});      // {AP:'BP0001',OT:'OT-BP0001'}
   const fermer=(ok,autre,num)=>{if(ok&&num)setFaits(f=>({...f,[ouvert]:num}));setOuvert(autre||null);};
   const ev=jobEvent||(jobs||[]).find(j=>j.title===jobName)||null;
@@ -3236,9 +3298,12 @@ function BoutonAP({emp,emps,jobName,jobs,jobEvent,date,sid,calendarIds,notify,co
           <div style={{fontWeight:800,fontSize:15,color:'var(--success)'}}>{faits.AP?'✅':'✍️'} E-AP</div><div style={{fontSize:10,color:'var(--muted)'}}>{faits.AP?'Fait · '+faits.AP:'Appel de service'}</div></div>
         <div onClick={()=>setOuvert('OT')} style={{flex:1,padding:'0.65rem 0.5rem',borderRadius:10,background:'rgba(210,153,34,0.12)',border:'1px solid var(--warning)',cursor:'pointer',textAlign:'center',touchAction:'manipulation'}}>
           <div style={{fontWeight:800,fontSize:15,color:'var(--warning)'}}>{faits.OT?'✅':'✍️'} E-OT</div><div style={{fontSize:10,color:'var(--muted)'}}>{faits.OT?'Fait · '+faits.OT:'Ordre de travail'}</div></div>
+        <div onClick={()=>setOuvert('MEMO')} style={{flex:1,padding:'0.65rem 0.5rem',borderRadius:10,background:'rgba(88,166,255,0.12)',border:'1px solid #58a6ff',cursor:'pointer',textAlign:'center',touchAction:'manipulation'}}>
+          <div style={{fontWeight:800,fontSize:15,color:'#58a6ff'}}>{faits.MEMO?'✅':'🎤'} E-MEMO</div><div style={{fontSize:10,color:'var(--muted)'}}>{faits.MEMO?'Fait · '+faits.MEMO:'Mémo vocal'}</div></div>
       </div>
     </div>
-    {ouvert&&<FacturerAP key={ouvert} kind={ouvert} emp={emp} emps={emps} options={[ini]} initial={ini} jobsForLookup={ev?[ev]:(jobs||[])} sid={sid} calendarIds={calendarIds} notify={notify} onClose={fermer} direct/>}
+    {ouvert==='MEMO'&&<EMemo emp={emp} jobName={jobName} jobEvent={ev} sid={sid} calendarIds={calendarIds} notify={notify} onClose={fermer}/>}
+    {(ouvert==='AP'||ouvert==='OT')&&<FacturerAP key={ouvert} kind={ouvert} emp={emp} emps={emps} options={[ini]} initial={ini} jobsForLookup={ev?[ev]:(jobs||[])} sid={sid} calendarIds={calendarIds} notify={notify} onClose={fermer} direct/>}
   </>;
 }
 function BlocageRapide({emps,emp:empProp,sid,jobs,allJobs,calendarIds,notify,onClose,onJobCreated}){
