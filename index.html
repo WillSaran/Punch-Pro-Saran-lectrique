@@ -800,7 +800,7 @@ button{font-family:var(--font-body)}
 //   maintenant en .m4a quand le téléphone le permet; sinon le .webm est converti en .wav
 //   (mono 16 kHz) avant l'envoi sur Drive. Si la conversion échoue, le fichier d'origine
 //   est envoyé comme avant. Le type de la pièce jointe suit maintenant l'extension.
-const APP_VERSION='v296';
+const APP_VERSION='v297';
 const APP_VERSION_DISPLAY=(()=>{const raw=APP_VERSION.replace(/^v/,'');return 'v'+raw[0]+'.'+raw.slice(1);})();
 
 const { useState, useEffect, useRef, useMemo } = React;
@@ -3253,7 +3253,7 @@ function EMemo({emp,jobName,jobEvent,sid,calendarIds,notify,onClose}){
   }
   if(fini)return(
     <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.8)',zIndex:10001,display:'flex',alignItems:'center',justifyContent:'center',padding:'1rem'}}>
-      <div style={{background:'var(--bg2, #161b22)',borderRadius:18,maxWidth:380,width:'100%',padding:'1.4rem',textAlign:'center'}}>
+      <div style={{border:'4px solid '+((emp&&emp.couleur)||'var(--accent)'),boxShadow:'0 0 0 1px rgba(0,0,0,.4), 0 0 18px '+((emp&&emp.couleur)||'transparent')+'55',background:'var(--bg2, #161b22)',borderRadius:18,maxWidth:380,width:'100%',padding:'1.4rem',textAlign:'center'}}>
         <div style={{fontSize:44}}>{fini.ok?'✅':'⚠️'}</div>
         <div style={{fontWeight:800,fontSize:'1.1rem',margin:'0.4rem 0'}}>E-MEMO {fini.numero} envoyé</div>
         <div style={{fontSize:13,lineHeight:1.5,color:'var(--muted)'}}>🎤 Vocal déposé dans le Drive<br/>{fini.ok?'📧 Courriel envoyé au bureau (info@saranelectrique.com)'+(fini.cc?' — copie à '+fini.cc:''):'⚠️ Le courriel n\'est pas parti — préviens le bureau'}</div>
@@ -3262,7 +3262,7 @@ function EMemo({emp,jobName,jobEvent,sid,calendarIds,notify,onClose}){
     </div>);
   return(
     <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.7)',zIndex:9998,overflowY:'auto',padding:'0.8rem',display:'flex',alignItems:'flex-start',justifyContent:'center'}}>
-      <div style={{background:'var(--bg2, #161b22)',borderRadius:18,maxWidth:420,width:'100%',padding:'1.2rem',marginTop:'1rem'}}>
+      <div style={{border:'4px solid '+((emp&&emp.couleur)||'var(--accent)'),boxShadow:'0 0 0 1px rgba(0,0,0,.4), 0 0 18px '+((emp&&emp.couleur)||'transparent')+'55',background:'var(--bg2, #161b22)',borderRadius:18,maxWidth:420,width:'100%',padding:'1.2rem',marginTop:'1rem'}}>
         <div style={{fontFamily:'var(--font-head)',fontWeight:800,fontSize:'1.05rem'}}>🎤 E-MEMO — {jobName}</div>
         <div style={{fontSize:12,color:'var(--muted)',margin:'0.2rem 0 0.8rem'}}>Parle pour décrire la job ou énumérer ton stock. Tu peux faire plusieurs vocaux.</div>
         <div style={{display:'flex',flexWrap:'wrap',gap:6,marginBottom:'0.8rem'}}>
@@ -7707,7 +7707,7 @@ function FicheJob({job,allJobs,sid,onClose,onCommander}){
   const descCourante=(job.description||'').trim();
   const autresGr=data?data.gr.filter(g=>g.x&&g.x!==descCourante):[];
   return <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.7)',zIndex:9998,overflowY:'auto',padding:'0.8rem'}} onClick={onClose}>
-    <div onClick={e=>e.stopPropagation()} style={{background:'var(--bg2, #161b22)',borderRadius:16,maxWidth:560,margin:'0 auto',padding:'1rem'}}>
+    <div onClick={e=>e.stopPropagation()} style={{border:'4px solid '+((emp&&emp.couleur)||'var(--accent)'),boxShadow:'0 0 18px '+((emp&&emp.couleur)||'transparent')+'55',background:'var(--bg2, #161b22)',borderRadius:16,maxWidth:560,margin:'0 auto',padding:'1rem'}}>
       <div style={{display:'flex',alignItems:'flex-start',gap:8}}>
         <div style={{flex:1,minWidth:0}}>
           <div style={{fontFamily:'var(--font-head)',fontWeight:800,fontSize:'1.1rem',lineHeight:1.25}}>{job.title}</div>
@@ -9463,7 +9463,7 @@ function FacturerAP({emp,emps,options,initial,jobsForLookup,sid,calendarIds,noti
   const lbl={fontSize:11,fontWeight:700,color:'var(--muted)',margin:'0.7rem 0 0.25rem',textTransform:'uppercase',letterSpacing:'0.04em'};
   if(fini)return(
     <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.8)',zIndex:10001,display:'flex',alignItems:'center',justifyContent:'center',padding:'1rem'}}>
-      <div style={{background:'var(--bg2, #161b22)',borderRadius:18,maxWidth:380,width:'100%',padding:'1.4rem',textAlign:'center'}}>
+      <div style={{border:'4px solid '+((emp&&emp.couleur)||'var(--accent)'),boxShadow:'0 0 0 1px rgba(0,0,0,.4), 0 0 18px '+((emp&&emp.couleur)||'transparent')+'55',background:'var(--bg2, #161b22)',borderRadius:18,maxWidth:380,width:'100%',padding:'1.4rem',textAlign:'center'}}>
         <div style={{fontSize:44}}>{fini.ok?'✅':'⚠️'}</div>
         <div style={{fontWeight:800,fontSize:'1.1rem',margin:'0.4rem 0'}}>{KD} {fini.numero} créé</div>
         <div style={{fontSize:13,lineHeight:1.5,color:'var(--muted)'}}>📄 PDF déposé dans le Drive ({fini.pdf})<br/>{fini.ok?'📧 Courriel envoyé au bureau (info@saranelectrique.com)'+(fini.cc?' — copie de confirmation à '+fini.cc:''):'⚠️ Le courriel n\'est pas parti — préviens le bureau'}</div>
@@ -9480,7 +9480,7 @@ function FacturerAP({emp,emps,options,initial,jobsForLookup,sid,calendarIds,noti
     </div>);
   if(mode===null)return(
     <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.7)',zIndex:9998,overflowY:'auto',padding:'0.8rem',display:'flex',alignItems:'center',justifyContent:'center'}}>
-      <div style={{background:'var(--bg2, #161b22)',borderRadius:18,maxWidth:420,width:'100%',padding:'1.2rem'}}>
+      <div style={{border:'4px solid '+((emp&&emp.couleur)||'var(--accent)'),boxShadow:'0 0 0 1px rgba(0,0,0,.4), 0 0 18px '+((emp&&emp.couleur)||'transparent')+'55',background:'var(--bg2, #161b22)',borderRadius:18,maxWidth:420,width:'100%',padding:'1.2rem'}}>
         <div style={{fontFamily:'var(--font-head)',fontWeight:800,fontSize:'1.05rem',marginBottom:'0.2rem'}}>Faire {KD==='OT'?'l\'OT':'l\'AP'}{initial?' — '+initial.projet:''}</div>
         <div style={{fontSize:12,color:'var(--muted)',marginBottom:'1rem'}}>Comment veux-tu déposer l'appel de service ?</div>
         <div onClick={()=>{onClose(false);if(onPhotoPad)onPhotoPad(initial);}} style={{padding:'1rem',borderRadius:14,background:'rgba(255,255,255,0.06)',marginBottom:'0.6rem',cursor:'pointer'}}>
@@ -9532,7 +9532,7 @@ function FacturerAP({emp,emps,options,initial,jobsForLookup,sid,calendarIds,noti
   }
   return(
     <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.7)',zIndex:9998,overflowY:'auto',padding:'0.8rem'}}>
-      <div style={{background:'var(--bg2, #161b22)',border:'1px solid var(--border)',borderRadius:14,maxWidth:560,margin:'0 auto',padding:'1rem'}}>
+      <div style={{border:'4px solid '+((emp&&emp.couleur)||'var(--accent)'),boxShadow:'0 0 0 1px rgba(0,0,0,.4), 0 0 18px '+((emp&&emp.couleur)||'transparent')+'55',background:'var(--bg2, #161b22)',borderRadius:14,maxWidth:560,margin:'0 auto',padding:'1rem'}}>
         <div style={{display:'flex',alignItems:'center',gap:8}}>
           <div style={{fontFamily:'var(--font-head)',fontWeight:800,fontSize:'1rem',flex:1}}>✍️ Faire {KD==='OT'?'l\'OT (ordre de travail)':'l\'AP'}</div>
           <button className="btn-s" onClick={()=>onClose(false)}>✕</button>
