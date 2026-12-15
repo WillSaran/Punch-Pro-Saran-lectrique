@@ -800,7 +800,7 @@ button{font-family:var(--font-body)}
 //   maintenant en .m4a quand le téléphone le permet; sinon le .webm est converti en .wav
 //   (mono 16 kHz) avant l'envoi sur Drive. Si la conversion échoue, le fichier d'origine
 //   est envoyé comme avant. Le type de la pièce jointe suit maintenant l'extension.
-const APP_VERSION='v299';
+const APP_VERSION='v300';
 const APP_VERSION_DISPLAY=(()=>{const raw=APP_VERSION.replace(/^v/,'');return 'v'+raw[0]+'.'+raw.slice(1);})();
 
 const { useState, useEffect, useRef, useMemo } = React;
@@ -9348,18 +9348,18 @@ async function fabriquerPdfAp(d){
   doc.setFontSize(8);doc.setTextColor(130);doc.text('Rempli le '+d.dateRemplie+' par '+_pdfTxt(d.employe)+' - PunchPro',L,272);
   return doc.output('blob');
 }
-// v299 : numéro d'AP électronique (EAP) UNIQUE pour toute l'équipe : E + 4 chiffres, initiales à la fin (E0001-PB, E0002-MC…).
-// Avant : initiales + 4 chiffres par employé (PB0003 et MC0003 en même temps → confusion dans le CRM).
-// Le compteur est commun à tous les employés (onglet Dépôts) ; OT et mémos gardent leur préfixe (OT-E0001-PB, MEMO-E0001-PB).
+// v300 : numéros électroniques UNIQUES pour toute l'équipe, initiales à la fin : EAP0001-PB (appel de service), EOT0002-MC (ordre de travail).
+// UN SEUL compteur pour les AP et les OT (aucun chiffre ne se répète) ; il tient compte des E0001-XX déjà donnés en v299.
+// Les anciens numéros (PB0003, DW0014, OT-DW0001…) ne sont pas touchés. Mémos vocaux : MEMO0001-PB (leur propre compteur).
 function codeApEmp(emp){return String((emp&&emp.code)||(emp&&emp.nom||'X')[0]).toUpperCase().replace(/[^A-Z0-9]/g,'')||'X';}
 async function prochainNumeroAP(sid,emp,pref){
-  pref=pref||'';let max=0;
+  pref=pref||'';const memo=/^MEMO/i.test(pref);const tete=memo?'MEMO':/^OT/i.test(pref)?'EOT':'EAP';let max=0;
   try{
     const r=await gapi.client.sheets.spreadsheets.values.get({spreadsheetId:sid,range:'Dépôts!D2:D'});
-    const re=new RegExp('^'+pref+'E(\\d{4})(?:-|$)');
+    const re=memo?/^MEMO-?E?(\d{4})(?:-|$)/:/^(?:EAP|EOT|E|OT-E)(\d{4})(?:-|$)/;
     (r.result.values||[]).forEach(x=>{const m=re.exec(String(x[0]||'').trim().toUpperCase());if(m)max=Math.max(max,parseInt(m[1],10));});
   }catch(e){}
-  return pref+'E'+String(max+1).padStart(4,'0')+'-'+codeApEmp(emp);
+  return tete+String(max+1).padStart(4,'0')+'-'+codeApEmp(emp);
 }
 function HeuresStepper({v,onChange}){
   const n=parseFloat(String(v).replace(',','.'))||0;
