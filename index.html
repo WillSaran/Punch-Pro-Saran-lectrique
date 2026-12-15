@@ -800,7 +800,11 @@ button{font-family:var(--font-body)}
 //   maintenant en .m4a quand le téléphone le permet; sinon le .webm est converti en .wav
 //   (mono 16 kHz) avant l'envoi sur Drive. Si la conversion échoue, le fichier d'origine
 //   est envoyé comme avant. Le type de la pièce jointe suit maintenant l'extension.
-const APP_VERSION='v300';
+// v301 (2026-12-15): Les fichiers déposés sur Drive (pads, photos, vocaux) ne sont
+//   plus rendus publics (« anyone with the link »). Ils restent dans le dossier
+//   partagé, visibles seulement par les comptes qui y ont déjà accès. Les vignettes
+//   de photos de blocage passent par l'API Drive avec le jeton du membre connecté.
+const APP_VERSION='v301';
 const APP_VERSION_DISPLAY=(()=>{const raw=APP_VERSION.replace(/^v/,'');return 'v'+raw[0]+'.'+raw.slice(1);})();
 
 const { useState, useEffect, useRef, useMemo } = React;
@@ -2149,7 +2153,6 @@ async function markMessageRead(sid,row){
 }
 
 // ── DRIVE ────────────────────────────────────────────────────────────────────
-// Upload vers un dossier Drive spécifique, retourne {id, webViewLink, name}
 // Réduit une photo de téléphone (3-10 Mo) à ~200-500 Ko avant l'envoi : l'upload est beaucoup plus rapide.
 // Si quoi que ce soit échoue (format non lisible, etc.), on renvoie le fichier d'origine tel quel.
 async function compresserImage(file,maxPx=1600,qualite=0.8){
@@ -2173,6 +2176,11 @@ async function compresserImage(file,maxPx=1600,qualite=0.8){
   }catch(e){console.warn('compresserImage:',e);return file;}
 }
 
+// Upload vers un dossier Drive spécifique, retourne {id, webViewLink, name}.
+// v301 : le fichier reste privé. Il hérite des accès du dossier partagé
+// (membres du Drive). On ne crée plus de permission « anyone » (lien public).
+// Le paramètre opts est conservé : opts.rapide ne servait qu'à ne pas attendre
+// cette permission, retirée ici. Les appelants ne changent pas.
 async function uploadToDrive(file, empName, jobName, folderId, opts){
   try{
     const token=gapi.client.getToken();
@@ -2208,14 +2216,9 @@ async function uploadToDrive(file, empName, jobName, folderId, opts){
     }
 
     const data=result.data;
-    // Rendre le fichier lisible publiquement (supportsAllDrives requis aussi)
-    try{
-      const pPerm=fetch('https://www.googleapis.com/drive/v3/files/'+data.id+'/permissions?supportsAllDrives=true',
-        {method:'POST',headers:{'Authorization':'Bearer '+token.access_token,'Content-Type':'application/json'},
-        body:JSON.stringify({role:'reader',type:'anyone'})}).catch(e=>console.warn('Permission set failed:',e));
-      if(!(opts&&opts.rapide))await pPerm; // mode rapide : on n'attend pas la permission, elle se règle en arrière-plan
-    }catch(e){console.warn('Permission set failed:',e);}
-
+    // v301 : pas de permissions.create « anyone ». Le lien Drive (webViewLink)
+    // s'ouvre pour un compte membre du dossier ; un autre compte Google voit
+    // « accès refusé » au lieu du fichier.
     return{url:data.webViewLink||('https://drive.google.com/file/d/'+data.id+'/view'),id:data.id,name:fname};
   }catch(e){console.error('uploadToDrive:',e);return{url:'',id:''};}}
 
@@ -3025,6 +3028,67 @@ function lienPieceJointe(x){
   if(x.id)return 'https://drive.google.com/file/d/'+x.id+'/view';
   return '';
 }
+// v301 : vignette d'une photo Drive privée. <img src="drive.google.com/thumbnail?id=">
+// n'envoie pas le jeton OAuth et ne marche que si le fichier est public.
+// 1) vignette renvoyée par l'API (lien court, pour un membre)  2) sinon le
+// fichier image lui-même, téléchargé avec le jeton et affiché en blob.
+// Une vidéo n'est jamais téléchargée en entier : vignette Drive, ou l'icône.
+const _blobsVignette={};
+function VignetteDrive({id,mime,style}){
+  const [src,setSrc]=useState(_blobsVignette[id]||'');
+  const [ko,setKo]=useState(false);
+  const mimeRef=useRef(mime||'');
+  const essaiRef=useRef(false);
+  mimeRef.current=mime||mimeRef.current;
+  useEffect(()=>{
+    essaiRef.current=false;
+    if(!id){setKo(true);return;}
+    if(_blobsVignette[id]){setSrc(_blobsVignette[id]);setKo(false);return;}
+    setSrc('');setKo(false);
+    let mort=false;
+    (async()=>{
+      try{
+        const token=gapi.client.getToken();
+        if(!token||!token.access_token){if(!mort)setKo(true);return;}
+        const r=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?fields=thumbnailLink,mimeType&supportsAllDrives=true',{headers:{'Authorization':'Bearer '+token.access_token}});
+        if(!r.ok){if(!mort)setKo(true);return;}
+        const meta=await r.json();
+        if(meta.mimeType)mimeRef.current=meta.mimeType;
+        const lien=meta.thumbnailLink?meta.thumbnailLink.replace(/=s\d+$/,'=s240'):'';
+        if(mort)return;
+        if(lien)setSrc(lien);
+        else if(/^image\//.test(mimeRef.current))repliFichier();
+        else setKo(true);
+      }catch(e){if(!mort)setKo(true);}
+    })();
+    return()=>{mort=true;};
+  },[id]);
+  async function repliFichier(){
+    if(essaiRef.current)return;
+    essaiRef.current=true;
+    if(_blobsVignette[id]){setSrc(_blobsVignette[id]);setKo(false);return;}
+    const m=mimeRef.current||'';
+    if(m&&!/^image\//.test(m)){setKo(true);return;}
+    try{
+      const token=gapi.client.getToken();
+      if(!token||!token.access_token){setKo(true);return;}
+      const r=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?alt=media&supportsAllDrives=true',{headers:{'Authorization':'Bearer '+token.access_token}});
+      if(!r.ok){setKo(true);return;}
+      const blob=await r.blob();
+      if(blob.type&&!/^image\//.test(blob.type)){setKo(true);return;}
+      const url=URL.createObjectURL(blob);
+      _blobsVignette[id]=url;
+      setSrc(url);setKo(false);
+    }catch(e){setKo(true);}
+  }
+  const box={width:72,height:72,borderRadius:8,background:'var(--bg3)',...(style||{})};
+  if(ko||!src)return <div style={{...box,display:'flex',alignItems:'center',justifyContent:'center',fontSize:22}}>{ko?'📷':''}</div>;
+  return <img src={src} alt="" referrerPolicy="no-referrer" style={{objectFit:'cover',display:'block',...box}} onError={()=>{
+    if(String(src).indexOf('blob:')===0){setKo(true);return;}
+    setSrc('');
+    repliFichier();
+  }}/>;
+}
 async function envoyerBlocagesCourriel(data,token){
   const totalPerdu=data.items.reduce((s,b)=>s+(b.perdu||0),0);
   const blocs=data.items.map((b,i)=>{
@@ -3187,7 +3251,7 @@ function ChercherBlocages({emp,sid,calendarIds,notify}){
             <div style={{display:'flex',gap:6,flexWrap:'wrap',marginBottom:6}}>
               {b.pj.map((x,i)=>{const l=lienPieceJointe(x);const aud=/^audio/.test(x.mime||'');return(
                 <a key={i} href={l} target="_blank" rel="noreferrer" style={{textDecoration:'none',color:'var(--text)'}}>
-                  {x.id&&!aud?<img src={'https://drive.google.com/thumbnail?id='+x.id+'&sz=w240'} alt="" style={{width:72,height:72,borderRadius:8,objectFit:'cover',background:'var(--bg3)',display:'block'}}/>
+                  {x.id&&!aud?<VignetteDrive key={x.id} id={x.id} mime={x.mime} style={{width:72,height:72,borderRadius:8,objectFit:'cover',background:'var(--bg3)',display:'block'}}/>
                     :<div style={{width:72,height:72,borderRadius:8,background:'var(--bg3)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:22}}>{aud?'🎤':'📎'}</div>}
                 </a>);})}
             </div>
