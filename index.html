@@ -804,7 +804,12 @@ button{font-family:var(--font-body)}
 //   plus rendus publics (« anyone with the link »). Ils restent dans le dossier
 //   partagé, visibles seulement par les comptes qui y ont déjà accès. Les vignettes
 //   de photos de blocage passent par l'API Drive avec le jeton du membre connecté.
-const APP_VERSION='v301';
+// v302 (2026-12-17): AP / OT numérique — le numéro (ex. EAP0009-DW) s'inscrit tout seul
+//   dans le Sheet Suivi Travaux (colonne K pour l'AP, L pour l'OT, ligne trouvée par l'ID
+//   de l'événement) et dans la description de l'événement (« Appel de service : … »),
+//   comme un AP papier. Le PDF se joint à l'événement par son ID (avant : recherche par
+//   titre seulement autour d'aujourd'hui, donc raté quand l'AP était rempli plus tard).
+const APP_VERSION='v302';
 const APP_VERSION_DISPLAY=(()=>{const raw=APP_VERSION.replace(/^v/,'');return 'v'+raw[0]+'.'+raw.slice(1);})();
 
 const { useState, useEffect, useRef, useMemo } = React;
@@ -1594,6 +1599,80 @@ async function findCalendarEventByTitle(calendarIds,title){
     }catch(e){console.error(e);}
   }
   return null;
+}
+// ── v302 : AP / OT numérique → événement + Suivi Travaux ─────────────────────
+// L'événement de la job : d'abord par son ID (sûr), sinon par le titre autour de la date de la job, sinon autour d'aujourd'hui.
+async function trouverEvenementJob(calendarIds,eventId,titre,dateStr){
+  if(eventId){
+    for(const calId of (calendarIds||['primary'])){
+      try{const r=await gapi.client.calendar.events.get({calendarId:calId,eventId});
+        if(r&&r.result&&r.result.id&&r.result.status!=='cancelled')return{calendarId:calId,eventId:r.result.id,event:r.result};}catch(e){}
+    }
+  }
+  if(!titre)return null;
+  const d=_dateSuivi_(dateStr);
+  if(d){
+    const start=new Date(d);start.setDate(start.getDate()-3);
+    const end=new Date(d);end.setDate(end.getDate()+4);
+    for(const calId of (calendarIds||['primary'])){
+      try{
+        const res=await gapi.client.calendar.events.list({calendarId:calId,timeMin:start.toISOString(),timeMax:end.toISOString(),singleEvents:true,q:titre,maxResults:10});
+        const m=(res.result.items||[]).find(e=>(e.summary||'').toLowerCase()===titre.toLowerCase());
+        if(m)return{calendarId:calId,eventId:m.id,event:m};
+      }catch(e){console.error(e);}
+    }
+  }
+  return await findCalendarEventByTitle(calendarIds,titre);
+}
+const _memeJour_=(a,b)=>!!(a&&b&&a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate());
+const _numsDe_=v=>String(v||'').split(/[\s,;]+/).filter(Boolean);
+const _pasAFacturer_=v=>/^\*\*/.test(v)||/^-+$/.test(v);
+// Inscrit le numéro dans le Sheet Suivi Travaux (K = appel de service, L = ordre de travail).
+// Case vide → le numéro; case déjà remplie → ajouté après une virgule; « ** » ou « - » → on ne touche pas.
+async function inscrireNumeroSuivi(eventId,projet,dateStr,col,num){
+  if(!num)return null;
+  const idx=col==='L'?11:10;
+  const id=String(eventId||''),base=id.split('_')[0];
+  const d=_dateSuivi_(dateStr);
+  for(const feuille of SUIVI_TRAVAUX_SHEETS){
+    let rows;
+    try{rows=(await withTokenCheck(()=>gapi.client.sheets.spreadsheets.values.get({spreadsheetId:SUIVI_TRAVAUX_SID,range:"'"+feuille+"'!A1:Z"}))).result.values||[];}
+    catch(e){continue;}
+    let iEv=13;
+    for(let i=0;i<3&&i<rows.length;i++){const k=(rows[i]||[]).findIndex(h=>/calendar|event\s*id/i.test(String(h||'')));if(k>=0){iEv=k;break;}}
+    let i=-1;
+    if(id)i=rows.findIndex(r=>_cellStr_(r[iEv])===id);
+    if(i<0&&base){
+      const c=rows.map((r,k)=>({r,k})).filter(x=>{const v=_cellStr_(x.r[iEv]);return v&&v.split('_')[0]===base;});
+      const bonJour=d?c.filter(x=>_memeJour_(_dateSuivi_(x.r[0]),d)):[];
+      if(bonJour.length===1)i=bonJour[0].k;else if(c.length===1)i=c[0].k;
+    }
+    if(i<0&&projet&&d)i=rows.findIndex(r=>_cellStr_(r[1]).toLowerCase()===projet.toLowerCase()&&_memeJour_(_dateSuivi_(r[0]),d));
+    if(i<0)continue;
+    const actuel=_cellStr_(rows[i][idx]);
+    if(_pasAFacturer_(actuel)||_numsDe_(actuel).includes(num))return{feuille,ligne:i+1,valeur:actuel,inchange:true};
+    const val=actuel?actuel+', '+num:num;
+    await withTokenCheck(()=>gapi.client.sheets.spreadsheets.values.update({spreadsheetId:SUIVI_TRAVAUX_SID,range:"'"+feuille+"'!"+col+(i+1),valueInputOption:'RAW',resource:{values:[[val]]}}));
+    return{feuille,ligne:i+1,valeur:val};
+  }
+  return null;
+}
+// Même chose dans la description de l'événement (« Appel de service : … » / « Ordre de travail : … »), comme le CRM.
+async function inscrireNumeroEvenement(ref,lab,num){
+  if(!ref||!num)return false;
+  let ev=ref.event;
+  try{ev=(await gapi.client.calendar.events.get({calendarId:ref.calendarId,eventId:ref.eventId})).result;}catch(e){}
+  if(!ev)return false;
+  let d=ev.description||'';
+  const re=new RegExp('('+lab+'\\s*:)([^\\n<]*)','i');
+  const m=d.match(re);
+  if(m){
+    const cur=m[2].trim();
+    if(_numsDe_(cur).includes(num)||_pasAFacturer_(cur))return true;
+    d=d.replace(re,'$1 '+(cur?cur+', '+num:num));
+  }else d='── Suivi ──\n'+lab+' : '+num+'\n── ↑ ──\n\n'+d;
+  await gapi.client.calendar.events.patch({calendarId:ref.calendarId,eventId:ref.eventId,resource:{description:d}});
+  return true;
 }
 
 
@@ -9513,7 +9592,13 @@ function FacturerAP({emp,emps,options,initial,jobsForLookup,sid,calendarIds,noti
       const r=await uploadToDrive(new File([blob],nomPdf,{type:'application/pdf'}),emp.nom,nomPdf.replace(/\.pdf$/,''),PAD_SERVICE_ID,{rapide:true});
       if(!r.url||!r.id)throw new Error(r.error||'PDF non déposé dans le Drive (permissions?)');
       const fichiers=[r.url+'|'+nomPdf,...photos];
-      if(calendarIds&&projetNom){try{const ref=await findCalendarEventByTitle(calendarIds,projetNom);if(ref)await attachFileToCalendarEvent(ref.calendarId,ref.eventId,r.id,nomPdf,'application/pdf');}catch(e){}}
+      // v302 : PDF joint à l'événement (trouvé par son ID) + numéro inscrit au Suivi Travaux et dans la description
+      const evId=(jobCal&&jobCal.id)||(sel&&sel.eventId)||'';
+      const dateJob=(sel&&sel.date)||localDateStr();
+      let refEv=null;
+      if(calendarIds&&projetNom){try{refEv=await trouverEvenementJob(calendarIds,evId,projetNom,dateJob);if(refEv)await attachFileToCalendarEvent(refEv.calendarId,refEv.eventId,r.id,nomPdf,'application/pdf');}catch(e){console.error(e);}}
+      try{await inscrireNumeroSuivi((refEv&&refEv.eventId)||evId,projetNom,dateJob,KD==='OT'?'L':'K',numFinal);}catch(e){console.error('[v302] Suivi Travaux',e);}
+      try{if(refEv)await inscrireNumeroEvenement(refEv,KD==='OT'?'Ordre de travail':'Appel de service',numFinal);}catch(e){console.error('[v302] description',e);}
       const equipeTxt=lignesSA.map(r=>r.n+' '+r.nom+' '+r.h+' h').join(', ');
       const resume=[ou&&'OÙ : '+ou.trim(),equipeTxt&&'HEURES : '+equipeTxt,'DESCRIPTION : '+quoi.trim(),reste&&'RENDU / RESTE : '+reste.trim(),texteMateriel(lignesMat,materiel)&&'MATÉRIEL :\n'+texteMateriel(lignesMat,materiel)].filter(Boolean).join('\n');
       const jobObj={id:(jobCal&&jobCal.id)||(sel&&sel.eventId)||'',title:projetNom,location:adresse,start:jobCal&&jobCal.start};
